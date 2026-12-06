@@ -26,8 +26,8 @@ const SNAPSHOT_FIELDS = [
 
 /**
  * Build a durable snapshot from a live job object.
- * @param {object} job
- * @returns {object|null}
+ * @param {Record<string, any>} job
+ * @returns {Record<string, any>|null}
  */
 export function createJobSnapshot(job) {
   if (!job?.id) return null;
@@ -43,7 +43,7 @@ export function createJobSnapshot(job) {
 
 /**
  * Read saved job snapshots from localStorage (with legacy ID migration).
- * @returns {Record<string, object>}
+ * @returns {Record<string, Record<string, any>>}
  */
 export function loadSavedJobs() {
   if (typeof window === 'undefined') return {};
@@ -81,7 +81,7 @@ export function loadSavedJobs() {
 
 /**
  * Persist saved job map to localStorage.
- * @param {Record<string, object>} savedJobs
+ * @param {Record<string, Record<string, any>>} savedJobs
  */
 export function persistSavedJobs(savedJobs) {
   if (typeof window === 'undefined') return;
@@ -94,9 +94,9 @@ export function persistSavedJobs(savedJobs) {
 
 /**
  * Toggle a job in the saved map. Returns the next map.
- * @param {Record<string, object>} current
- * @param {object} job
- * @returns {Record<string, object>}
+ * @param {Record<string, Record<string, any>>} current
+ * @param {Record<string, any>} job
+ * @returns {Record<string, Record<string, any>>}
  */
 export function toggleSavedJob(current, job) {
   if (!job?.id) return current || {};
@@ -113,9 +113,9 @@ export function toggleSavedJob(current, job) {
 /**
  * Merge live jobs into existing snapshots (refresh stale fields, keep savedAt).
  * Only updates jobs that are already saved.
- * @param {Record<string, object>} savedJobs
- * @param {object[]} liveJobs
- * @returns {Record<string, object>}
+ * @param {Record<string, Record<string, any>>} savedJobs
+ * @param {Record<string, any>[]} liveJobs
+ * @returns {Record<string, Record<string, any>>}
  */
 export function refreshSavedSnapshots(savedJobs, liveJobs) {
   if (!savedJobs || !liveJobs?.length) return savedJobs || {};
@@ -148,9 +148,9 @@ export function refreshSavedSnapshots(savedJobs, liveJobs) {
 /**
  * Build the list of saved jobs for display.
  * Prefer live job objects when present; otherwise use the stored snapshot.
- * @param {Record<string, object>} savedJobs
- * @param {object[]} liveJobs
- * @returns {object[]}
+ * @param {Record<string, Record<string, any>>} savedJobs
+ * @param {Record<string, any>[]} liveJobs
+ * @returns {Record<string, any>[]}
  */
 export function resolveSavedJobsList(savedJobs, liveJobs = []) {
   const liveById = new Map((liveJobs || []).map(j => [j.id, j]));
@@ -174,7 +174,7 @@ export function resolveSavedJobsList(savedJobs, liveJobs = []) {
 }
 
 /**
- * @param {Record<string, object>} savedJobs
+ * @param {Record<string, Record<string, any>>} savedJobs
  * @returns {Set<string>}
  */
 export function savedJobIdSet(savedJobs) {

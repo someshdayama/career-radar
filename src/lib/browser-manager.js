@@ -113,11 +113,16 @@ async function ensureBrowser() {
     }
     
     mgr.instance = b;
-    mgr.launchPromise = null;
     return b;
   })();
-  
-  return mgr.launchPromise;
+
+  // Clear the shared promise on success *and* failure, so one failed launch
+  // does not poison every later request until the server restarts.
+  try {
+    return await mgr.launchPromise;
+  } finally {
+    mgr.launchPromise = null;
+  }
 }
 
 /**
@@ -126,27 +131,34 @@ async function ensureBrowser() {
  */
 export async function acquireBrowser() {
   mgr.refCount += 1;
-  const browser = await ensureBrowser();
+  let page;
+  let released = false;
 
-  const page = await browser.newPage();
-  await page.setUserAgent(USER_AGENT);
-
+  // Closes the page and gives back the slot; safe to call more than once.
   const release = async () => {
+    if (released) return;
+    released = true;
     try {
-      if (!page.isClosed()) await page.close();
+      if (page && !page.isClosed()) await page.close();
     } catch {}
-    mgr.refCount -= 1;
-    if (mgr.refCount <= 0) {
-      mgr.refCount = 0;
-      if (mgr.instance) {
-        try {
-          await mgr.instance.close();
-        } catch {}
-        mgr.instance = null;
-        console.log('[BrowserManager] Chromium closed (all scrapers done)');
-      }
+    mgr.refCount = Math.max(0, mgr.refCount - 1);
+    if (mgr.refCount === 0 && mgr.instance) {
+      try {
+        await mgr.instance.close();
+      } catch {}
+      mgr.instance = null;
+      console.log('[BrowserManager] Chromium closed (all scrapers done)');
     }
   };
+
+  try {
+    const browser = await ensureBrowser();
+    page = await browser.newPage();
+    await page.setUserAgent(USER_AGENT);
+  } catch (err) {
+    await release(); // otherwise the slot leaks and the browser is never closed
+    throw err;
+  }
 
   return { page, release };
 }

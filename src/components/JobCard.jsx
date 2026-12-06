@@ -33,6 +33,16 @@ function isJobNew(postedDate) {
   return (Date.now() - ts) < 7 * 24 * 60 * 60 * 1000;
 }
 
+/**
+ * @param {{
+ *   job: Record<string, any>,
+ *   isNew?: boolean,
+ *   onSelect?: (job: Record<string, any>) => void,
+ *   isSaved?: boolean,
+ *   onToggleSave?: (job: Record<string, any>) => void,
+ *   jobStatus?: string,
+ * }} props
+ */
 export default function JobCard({ job, isNew = false, onSelect, isSaved = false, onToggleSave, jobStatus }) {
   const computedIsNew = job.postedDate ? isJobNew(job.postedDate) : isNew;
   const dateLabel = formatPostedDate(job.postedDate);

@@ -1,7 +1,7 @@
 /**
  * Unit tests for saved-job snapshot helpers.
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createJobSnapshot,
   loadSavedJobs,
@@ -51,7 +51,7 @@ describe('createJobSnapshot', () => {
   });
 
   it('returns null without id', () => {
-    expect(createJobSnapshot({ title: 'x' } as any)).toBeNull();
+    expect(createJobSnapshot({ title: 'x' } as never)).toBeNull();
   });
 });
 

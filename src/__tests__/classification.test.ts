@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isIndiaOrStrictlyRemote, classifyJobRole, IT_ROLES } from '@/lib/classification';
+import { isIndiaOrStrictlyRemote, classifyJobRole } from '@/lib/classification';
 
 describe('classification.js', () => {
   describe('isIndiaOrStrictlyRemote', () => {

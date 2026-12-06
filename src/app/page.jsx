@@ -76,20 +76,6 @@ function normalizeForDedup(str = '') {
     .trim();
 }
 
-function getSeenJobIds() {
-  if (typeof window === 'undefined') return new Set();
-  try { return new Set(JSON.parse(localStorage.getItem('career-radar-seen') || '[]')); } catch { return new Set(); }
-}
-
-function markJobsAsSeen(jobs) {
-  if (typeof window === 'undefined') return;
-  try {
-    const existing = getSeenJobIds();
-    jobs.forEach(j => existing.add(j.id));
-    localStorage.setItem('career-radar-seen', JSON.stringify([...existing]));
-  } catch {}
-}
-
 function getJobStatuses() {
   if (typeof window === 'undefined') return {};
   try { return JSON.parse(localStorage.getItem('career-radar-statuses') || '{}'); } catch { return {}; }
@@ -171,7 +157,6 @@ export default function Home() {
   const [jobStatuses,      setJobStatuses]       = useState(() => getJobStatuses());
   const [showSaved,        setShowSaved]         = useState(false);
 
-  const fetchStarted = useRef(false);
   const searchInputRef = useRef(null);
 
   // Hydrate saved snapshots on client mount (before any persist)
@@ -180,66 +165,61 @@ export default function Home() {
     setSavedReady(true);
   }, []);
 
-  const startStreaming = useCallback((force = false) => {
+  const streamAbort = useRef(null);
+
+  const startStreaming = useCallback(async (force = false) => {
+    // A refresh must not be overwritten by the previous stream still arriving.
+    streamAbort.current?.abort();
+    const controller = new AbortController();
+    streamAbort.current = controller;
+
     setAllJobs({});
     setLoadingCompanies(new Set(COMPANIES));
     setFromCache(false);
     setCacheAge(null);
     setVisibleCount(PAGE_SIZE);
 
-    const url = force ? '/api/jobs/stream?refresh=true' : '/api/jobs/stream';
-    fetch(url)
-      .then(res => {
-        if (!res.ok || !res.body) throw new Error('Stream unavailable');
-        const reader  = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
+    const handleEvent = (part) => {
+      const line = part.trim();
+      if (!line.startsWith('data:')) return;
+      try {
+        const { company: c, data, cached, cacheAge: age } = JSON.parse(line.slice(5).trim());
+        setAllJobs(prev => ({ ...prev, [c]: data || [] }));
+        setLoadingCompanies(prev => {
+          const next = new Set(prev);
+          next.delete(c);
+          return next;
+        });
+        if (cached) { setFromCache(true); setCacheAge(age); }
+      } catch (e) {
+        console.warn('Failed to parse SSE chunk:', e);
+      }
+    };
 
-        const pump = () =>
-          reader.read().then(({ done, value }) => {
-            if (done) {
-              setLoadingCompanies(new Set());
-              return;
-            }
-            buffer += decoder.decode(value, { stream: true });
-            const parts = buffer.split('\n\n');
-            buffer = parts.pop();
-
-            parts.forEach(part => {
-              const line = part.trim();
-              if (!line.startsWith('data:')) return;
-              try {
-                const payload = JSON.parse(line.slice(5).trim());
-                const { company: c, data, cached, cacheAge: age } = payload;
-
-                setAllJobs(prev => ({ ...prev, [c]: data || [] }));
-                setLoadingCompanies(prev => {
-                  const next = new Set(prev);
-                  next.delete(c);
-                  return next;
-                });
-                if (cached) { setFromCache(true); setCacheAge(age); }
-                if (data?.length) markJobsAsSeen(data);
-              } catch (e) {
-                console.warn('Failed to parse SSE chunk:', e);
-              }
-            });
-            return pump();
-          });
-
-        return pump();
-      })
-      .catch(() => {
-        setLoadingCompanies(new Set());
-      });
+    try {
+      const res = await fetch(force ? '/api/jobs/stream?refresh=true' : '/api/jobs/stream', { signal: controller.signal });
+      if (!res.ok || !res.body) throw new Error('Stream unavailable');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop();
+        parts.forEach(handleEvent);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return; // superseded or unmounted
+    }
+    if (streamAbort.current === controller) setLoadingCompanies(new Set());
   }, []);
 
-  // Bootstrap: kick off stream
+  // Bootstrap: start the stream, and cancel it when the page unmounts
   useEffect(() => {
-    if (!fetchStarted.current) {
-      fetchStarted.current = true;
-      startStreaming();
-    }
+    startStreaming();
+    return () => streamAbort.current?.abort();
   }, [startStreaming]);
 
   // Keyboard: ← switch roles, / focus search, Escape clear search
@@ -273,8 +253,13 @@ export default function Home() {
     return () => window.removeEventListener('keydown', handleKey);
   }, []);
 
-  // Reset pagination when active role/filter changes
-  useEffect(() => { setVisibleCount(PAGE_SIZE); }, [activeRole, showSaved, dateFilter, sourceFilter, locationFilter, search]);
+  // Reset pagination when the role or any filter changes (adjusted during render, not in an effect)
+  const filterKey = [activeRole, showSaved, dateFilter, sourceFilter, locationFilter, search].join('|');
+  const [appliedFilterKey, setAppliedFilterKey] = useState(filterKey);
+  if (appliedFilterKey !== filterKey) {
+    setAppliedFilterKey(filterKey);
+    setVisibleCount(PAGE_SIZE);
+  }
 
   // Persist saved snapshots only after hydration (avoids wiping storage with {})
   useEffect(() => {
