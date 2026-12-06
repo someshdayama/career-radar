@@ -1,36 +1,57 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Career Radar
 
-## Getting Started
+[![CI](https://github.com/someshdayama/career-radar/actions/workflows/ci.yml/badge.svg)](https://github.com/someshdayama/career-radar/actions/workflows/ci.yml)
 
-First, run the development server:
+**A live job-search dashboard that streams listings from company career sites and remote job boards as they arrive.**
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+**Live:** <https://career-radar-smoky.vercel.app>
+
+## What it does
+
+- Pulls from 12 sources in parallel: Microsoft, Google, Amazon, Apple and NVIDIA career sites, plus LinkedIn, Arbeitnow, Remotive, RemoteOK, Jobicy, HN Jobs and We Work Remotely.
+- Results stream to the browser over Server-Sent Events, so cards appear as each source finishes instead of waiting for the slowest one.
+- Filter by IT role, location (all / remote / India), and posting date; sort by title or company.
+- Save jobs in `localStorage` as full snapshots, so bookmarks survive a refresh and jobs dropping out of the live set.
+- In-memory server cache (15 minutes) with stampede protection: a cache hit streams immediately; concurrent requests share one scrape.
+
+## Tech stack
+
+- Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4
+- Cheerio for HTML job boards; Puppeteer + `@sparticuz/chromium` (one shared browser) for the JavaScript career sites
+- Vitest + Testing Library (45 tests)
+- GitHub Actions: typecheck, lint, test, build
+- Hosted on Vercel
+
+## Architecture
+
+```
+src/
+├── app/page.jsx                 dashboard (filters, saved jobs, SSE client)
+├── app/api/jobs/stream          SSE: cache hit, or scrape all sources in parallel
+├── app/api/jobs/resolve-apply   resolve apply URLs
+├── lib/scrapers/                one module per source, plus a registry
+├── lib/browser-manager.js       shared Chromium for the career-site scrapers
+├── lib/cache.js                 15-minute in-memory cache
+├── lib/classification.js        role and India/remote filters
+├── lib/saved-jobs.js            localStorage snapshots
+└── components/                  JobCard, JobDetailModal, Header
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+On a cache miss, `GET /api/jobs/stream` scrapes every source concurrently (one automatic retry on failure) and emits an SSE event per company. Failed or empty scrapes do not wipe previously cached jobs for that source. A `refresh=true` query forces a new scrape.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Locally, the five career-site scrapers need Chrome or Chromium installed. The HTML job boards do not.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Run locally
 
-## Learn More
+Requires Node 20+.
 
-To learn more about Next.js, take a look at the following resources:
+```bash
+npm ci
+npm run dev       # http://localhost:3000
+npm test          # Vitest
+npx tsc --noEmit
+npm run lint
+npm run build
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+No environment variables are required.
