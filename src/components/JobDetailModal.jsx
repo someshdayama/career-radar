@@ -45,8 +45,6 @@ export default function JobDetailModal({ job, onClose, jobStatuses, onStatusChan
 
   if (!job) return null;
 
-  const statusMeta = STATUS_OPTIONS.find(s => s.value === currentStatus) || STATUS_OPTIONS[0];
-
   return (
     <>
       {/* Backdrop */}

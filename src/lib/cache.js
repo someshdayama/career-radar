@@ -40,6 +40,11 @@ export function markCacheInFlight() {
   getStore().inFlight = true;
 }
 
+/** Release the in-flight slot (also on failure, so a crashed scrape cannot block others). */
+export function clearCacheInFlight() {
+  getStore().inFlight = false;
+}
+
 /** Persists fresh data by merging it incrementally with existing cache. */
 export function setCachedJobs(newData) {
   const store = getStore();

@@ -16,9 +16,8 @@ export async function GET(request) {
         const scraper = getScraper(c);
         if (scraper) {
           console.log(`Starting scrape for ${c}...`);
-          const data = await scraper.scrape();
-          allJobs[c] = data || [];
-          console.log(`Finished scrape for ${c}. Found ${data.length} jobs.`);
+          allJobs[c] = (await scraper.scrape()) || [];
+          console.log(`Finished scrape for ${c}. Found ${allJobs[c].length} jobs.`);
         }
       } catch (err) {
         console.error(`Scraping error for ${c}:`, err);
