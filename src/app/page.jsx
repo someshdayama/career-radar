@@ -179,18 +179,34 @@ export default function Home() {
     setCacheAge(null);
     setVisibleCount(PAGE_SIZE);
 
+    // Sources finish one by one; coalesce their updates so each burst re-renders the list once.
+    let pendingJobs = {};
+    let pendingDone = [];
+    let flushTimer = null;
+    const flush = () => {
+      flushTimer = null;
+      if (streamAbort.current !== controller || pendingDone.length === 0) return;
+      const jobs = pendingJobs;
+      const done = pendingDone;
+      pendingJobs = {};
+      pendingDone = [];
+      setAllJobs(prev => ({ ...prev, ...jobs }));
+      setLoadingCompanies(prev => {
+        const next = new Set(prev);
+        done.forEach(c => next.delete(c));
+        return next;
+      });
+    };
+
     const handleEvent = (part) => {
       const line = part.trim();
       if (!line.startsWith('data:')) return;
       try {
         const { company: c, data, cached, cacheAge: age } = JSON.parse(line.slice(5).trim());
-        setAllJobs(prev => ({ ...prev, [c]: data || [] }));
-        setLoadingCompanies(prev => {
-          const next = new Set(prev);
-          next.delete(c);
-          return next;
-        });
+        pendingJobs[c] = data || [];
+        pendingDone.push(c);
         if (cached) { setFromCache(true); setCacheAge(age); }
+        if (flushTimer === null) flushTimer = setTimeout(flush, 150);
       } catch (e) {
         console.warn('Failed to parse SSE chunk:', e);
       }
@@ -210,8 +226,12 @@ export default function Home() {
         buffer = parts.pop();
         parts.forEach(handleEvent);
       }
+      clearTimeout(flushTimer);
+      flush();
     } catch (err) {
+      clearTimeout(flushTimer);
       if (err?.name === 'AbortError') return; // superseded or unmounted
+      flush();
     }
     if (streamAbort.current === controller) setLoadingCompanies(new Set());
   }, []);
@@ -529,6 +549,7 @@ export default function Home() {
 
             {/* Source filter */}
             <select
+              aria-label="Filter by source"
               value={sourceFilter}
               onChange={e => setSourceFilter(e.target.value)}
               className="h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 text-xs text-zinc-300 focus:outline-none focus:border-zinc-500 transition-all cursor-pointer appearance-none pr-7 truncate"
@@ -544,6 +565,7 @@ export default function Home() {
 
             {/* Location filter */}
             <select
+              aria-label="Filter by location"
               value={locationFilter}
               onChange={e => setLocationFilter(e.target.value)}
               className="h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 text-xs text-zinc-300 focus:outline-none focus:border-zinc-500 transition-all cursor-pointer appearance-none pr-7 truncate"
@@ -554,6 +576,7 @@ export default function Home() {
 
             {/* Date filter */}
             <select
+              aria-label="Filter by date posted"
               value={dateFilter}
               onChange={e => setDateFilter(e.target.value)}
               className="h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 text-xs text-zinc-300 focus:outline-none focus:border-zinc-500 transition-all cursor-pointer appearance-none pr-7 truncate"
@@ -564,6 +587,7 @@ export default function Home() {
 
             {/* Sort order */}
             <select
+              aria-label="Sort jobs"
               value={sortBy}
               onChange={e => setSortBy(e.target.value)}
               className="h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 text-xs text-zinc-300 focus:outline-none focus:border-zinc-500 transition-all cursor-pointer appearance-none pr-7 truncate"
@@ -583,7 +607,7 @@ export default function Home() {
               <p className="text-zinc-400 font-medium animate-pulse">
                 Initializing job search across all 12 sources...
               </p>
-              <p className="text-zinc-600 text-xs">{completedCount} of {COMPANIES.length} sources completed</p>
+              <p className="text-zinc-500 text-xs">{completedCount} of {COMPANIES.length} sources completed</p>
             </div>
           )}
 
@@ -592,7 +616,7 @@ export default function Home() {
             <div className="text-center p-12 text-gray-400">
               <span className="text-4xl block mb-3">🔖</span>
               <p className="text-base font-medium">No saved jobs yet</p>
-              <p className="text-xs text-zinc-600 mt-1">Star a job card to save a full snapshot here for later.</p>
+              <p className="text-xs text-zinc-500 mt-1">Star a job card to save a full snapshot here for later.</p>
             </div>
           )}
 
@@ -652,7 +676,7 @@ export default function Home() {
               )}
 
               {!hasMore && sortedJobs.length > PAGE_SIZE && (
-                <p className="mt-5 text-center text-xs text-zinc-600">
+                <p className="mt-5 text-center text-xs text-zinc-500">
                   Showing all {sortedJobs.length} jobs
                 </p>
               )}
