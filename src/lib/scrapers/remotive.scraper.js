@@ -1,5 +1,6 @@
 import { BaseScraper } from './scraper.interface.js';
 import { isIndiaOrStrictlyRemote } from '../classification.js';
+import { cleanHtmlSnippet, fetchWithTimeout, makeJobId } from '../scraper-utils.js';
 
 export class RemotiveScraper extends BaseScraper {
   async scrape() {
@@ -13,7 +14,7 @@ export class RemotiveScraper extends BaseScraper {
         'https://remotive.com/api/remote-jobs?category=data&limit=20'
       ];
 
-      const responses = await Promise.all(urls.map(url => fetch(url).catch(() => null)));
+      const responses = await Promise.all(urls.map(url => fetchWithTimeout(url).catch(() => null)));
       const jsons = await Promise.all(responses.map(async (res, idx) => {
         if (!res || !res.ok) {
           console.warn(`[Remotive] API category fetch ${idx} failed`);
@@ -42,17 +43,20 @@ export class RemotiveScraper extends BaseScraper {
       console.log(`[Remotive] Retained ${eligibleJobs.length} eligible India/Remote tech jobs.`);
 
       const mapped = eligibleJobs.map(job => {
-        const plainDesc = job.description 
-          ? job.description.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().substring(0, 180) + '...'
-          : 'View tech opportunities and remote specifications on Remotive.';
+        const plainDesc = cleanHtmlSnippet(
+          job.description,
+          180,
+          'View tech opportunities and remote specifications on Remotive.'
+        );
+        const applyUrl = job.url || 'https://remotive.com/';
 
         return {
-          id: 'rem-' + (job.id || Math.random().toString(36).substring(7)),
+          id: job.id ? `rem-${job.id}` : makeJobId('rem', `${applyUrl}|${job.title || ''}`),
           title: job.title || 'Software Developer',
           company: job.company_name || 'Tech Company',
           location: job.candidate_required_location || 'Remote',
           descriptionSnippet: plainDesc,
-          applyUrl: job.url || 'https://remotive.com/',
+          applyUrl,
           postedDate: job.publication_date ? new Date(job.publication_date).toISOString() : undefined
         };
       });

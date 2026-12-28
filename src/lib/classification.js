@@ -52,7 +52,7 @@ export function isIndiaOrStrictlyRemote(location = '') {
   );
 
   if (isRemote) {
-    // Exclude remote jobs explicitly restricted to non-India regions (e.g., US Only, EU Only, LATAM Only)
+    // Exclude remote jobs explicitly restricted to non-India regions
     const isRestrictedElsewhere = (
       loc.includes('us only') ||
       loc.includes('usa only') ||
@@ -61,12 +61,46 @@ export function isIndiaOrStrictlyRemote(location = '') {
       loc.includes('uk only') ||
       loc.includes('canada only') ||
       loc.includes('latam only') ||
-      loc.includes('brazil only')
+      loc.includes('brazil only') ||
+      /\b(remote\s*[-,–—]\s*(us|usa|uk|eu|europe|canada|latam|amer|emea))\b/.test(loc)
     );
     return !isRestrictedElsewhere;
   }
 
   return false;
+}
+
+/**
+ * Parses both ISO/standard date strings and relative strings like "Posted 3 days ago".
+ * Returns epoch ms or NaN if unparseable.
+ * @param {string} dateStr
+ * @returns {number}
+ */
+export function parsePostedTimestamp(dateStr) {
+  if (!dateStr) return NaN;
+  const direct = Date.parse(dateStr);
+  if (!Number.isNaN(direct)) return direct;
+
+  const lower = String(dateStr).toLowerCase();
+  const now = Date.now();
+  if (lower.includes('today') || lower.includes('just now') || lower.includes('hour')) return now;
+  if (lower.includes('yesterday')) return now - 86_400_000;
+
+  const rel = lower.match(/(\d+)\s*(min|minute|hour|hr|day|d|week|wk|month|mo|year|yr)/);
+  if (rel) {
+    const n = parseInt(rel[1], 10);
+    const unit = rel[2];
+    const mult =
+      unit.startsWith('min') ? 60_000 :
+      unit.startsWith('h') ? 3_600_000 :
+      unit.startsWith('d') ? 86_400_000 :
+      unit.startsWith('w') ? 7 * 86_400_000 :
+      unit.startsWith('mo') ? 30 * 86_400_000 :
+      365 * 86_400_000;
+    return now - n * mult;
+  }
+
+  return NaN;
 }
 
 /**

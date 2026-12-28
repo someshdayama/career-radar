@@ -6,7 +6,7 @@
  *
  * Storage keys:
  *   career-radar-saved-jobs  — map of id → snapshot
- *   career-radar-saved       — legacy ID array (migrated on read, then cleared)
+ *   career-radar-saved       — legacy ID array (migrated on read; kept synced on persist for backwards compatibility)
  */
 
 export const SAVED_JOBS_KEY = 'career-radar-saved-jobs';
@@ -19,6 +19,7 @@ const SNAPSHOT_FIELDS = [
   'location',
   'descriptionSnippet',
   'applyUrl',
+  'rawApplyUrl',
   'postedDate',
   'classifiedRole',
   'sourceCompany',

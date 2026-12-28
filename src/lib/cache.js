@@ -55,6 +55,7 @@ export function setCachedJobs(newData) {
   const CUTOFF_MS = 48 * 60 * 60 * 1000; // 48 hours
   const now = Date.now();
   const cutoffTime = now - CUTOFF_MS;
+  let updatedAny = false;
 
   Object.entries(newData).forEach(([source, newJobsList]) => {
     const existingJobs = store.data[source] || [];
@@ -64,6 +65,8 @@ export function setCachedJobs(newData) {
       console.log(`[Cache] New scrape for "${source}" returned 0 results. Retaining existing ${existingJobs.length} cached jobs.`);
       return;
     }
+
+    updatedAny = true;
 
     // Merge and deduplicate by job ID
     const mergedMap = new Map();
@@ -89,14 +92,23 @@ export function setCachedJobs(newData) {
 
     const mergedList = Array.from(mergedMap.values());
 
-    // 3. Keep memory footprint low by retaining the latest 150 jobs per source
-    const trimmedList = mergedList.slice(-150);
+    // 3. Sort newest-first and keep memory footprint bounded at 150 jobs per source
+    mergedList.sort((a, b) => {
+      const aTs = Date.parse(a.postedDate || '') || a.scrapedAt || 0;
+      const bTs = Date.parse(b.postedDate || '') || b.scrapedAt || 0;
+      return bTs - aTs;
+    });
+    const trimmedList = mergedList.slice(0, 150);
 
     console.log(`[Cache] Scrape for "${source}" finished. Merged into ${trimmedList.length} unique cached jobs.`);
     store.data[source] = trimmedList;
   });
 
-  store.timestamp = Date.now();
+  // Only advance the cache freshness timestamp when at least one source returned jobs
+  // so a total outage/timeout doesn't lock users into an empty cache for 15 minutes.
+  if (updatedAny) {
+    store.timestamp = Date.now();
+  }
   store.inFlight = false;
 }
 

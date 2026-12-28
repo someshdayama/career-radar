@@ -1,4 +1,5 @@
-import { BaseScraper } from './scraper.interface.js';
+import { BaseScraper } from './scraper.interface';
+import { cleanHtmlSnippet, fetchWithTimeout, makeJobId } from '../scraper-utils.js';
 import * as cheerio from 'cheerio';
 
 export class WeWorkRemotelyScraper extends BaseScraper {
@@ -11,7 +12,7 @@ export class WeWorkRemotelyScraper extends BaseScraper {
         'https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss'
       ];
 
-      const responses = await Promise.all(feedUrls.map(url => fetch(url).catch(() => null)));
+      const responses = await Promise.all(feedUrls.map(url => fetchWithTimeout(url).catch(() => null)));
       const xmlTexts = await Promise.all(responses.map(async (res) => {
         if (!res || !res.ok) return '';
         return res.text();
@@ -42,12 +43,15 @@ export class WeWorkRemotelyScraper extends BaseScraper {
             title = split.slice(1).join(':').trim();
           }
 
-          const plainDesc = descriptionHtml
-            ? descriptionHtml.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().substring(0, 180) + '...'
-            : `Explore ${title} position at ${company}.`;
+          const plainDesc = cleanHtmlSnippet(
+            descriptionHtml,
+            180,
+            `Explore ${title} position at ${company}.`
+          );
 
-          const postedDate = pubDate ? new Date(pubDate).toISOString() : undefined;
-          const id = 'wwr-' + Math.random().toString(36).substring(7);
+          const parsedDate = pubDate ? Date.parse(pubDate) : NaN;
+          const postedDate = Number.isNaN(parsedDate) ? undefined : new Date(parsedDate).toISOString();
+          const id = makeJobId('wwr', applyUrl || `${company}|${title}`);
 
           allJobs.push({
             id,

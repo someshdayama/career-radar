@@ -34,8 +34,9 @@ export default function JobDetailModal({ job, onClose, jobStatuses, onStatusChan
   }, [handleKeyDown]);
 
   const handleCopyLink = async () => {
+    const linkToCopy = job?.rawApplyUrl || job?.applyUrl || window.location.href;
     try {
-      await navigator.clipboard.writeText(job?.applyUrl || window.location.href);
+      await navigator.clipboard.writeText(linkToCopy);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -50,7 +51,6 @@ export default function JobDetailModal({ job, onClose, jobStatuses, onStatusChan
       {/* Backdrop */}
       <div
         className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm transition-opacity"
-        onClick={onClose}
         aria-hidden="true"
       />
 
@@ -60,6 +60,7 @@ export default function JobDetailModal({ job, onClose, jobStatuses, onStatusChan
         role="dialog"
         aria-modal="true"
         aria-label={`Job details: ${job.title}`}
+        onClick={(e) => { if (e.target === e.currentTarget) onClose?.(); }}
       >
         <div className="relative w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl bg-zinc-900 border border-white/10 shadow-2xl animate-fadeIn">
 

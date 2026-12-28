@@ -1,4 +1,5 @@
 import { acquireBrowser } from '@/lib/browser-manager';
+import { makeJobId } from '../scraper-utils.js';
 import { BaseScraper } from './scraper.interface';
 
 // Limit pagination on Netlify free tier to prevent 10s execution timeout
@@ -33,9 +34,9 @@ export class AppleScraper extends BaseScraper {
               const dt = dateEl.getAttribute('datetime') || dateEl.innerText.trim();
               if (dt) postedDate = dt;
             }
-            const id = href.split('/').filter(Boolean).pop() || Math.random().toString(36).substring(7);
+            const rawId = href.split('/').filter(Boolean).pop() || '';
             results.push({
-              id: 'aapl-' + id,
+              rawId,
               title,
               company: 'Apple',
               location,
@@ -48,8 +49,9 @@ export class AppleScraper extends BaseScraper {
         });
 
         let newFound = 0;
-        for (const job of jobs) {
-          if (!seen.has(job.id)) { seen.add(job.id); allJobs.push(job); newFound++; }
+        for (const { rawId, ...job } of jobs) {
+          const id = rawId ? `aapl-${rawId}` : makeJobId('aapl', job.applyUrl || `${job.company}|${job.title}`);
+          if (!seen.has(id)) { seen.add(id); allJobs.push({ id, ...job }); newFound++; }
         }
         if (newFound === 0) break;
       }

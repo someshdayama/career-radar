@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { parsePostedTimestamp } from '@/lib/classification';
 
 function formatPostedDate(postedDate) {
   if (!postedDate) return null;
@@ -27,8 +28,7 @@ function formatPostedDate(postedDate) {
 }
 
 function isJobNew(postedDate) {
-  if (!postedDate) return false;
-  const ts = Date.parse(postedDate);
+  const ts = parsePostedTimestamp(postedDate);
   if (isNaN(ts)) return false;
   return (Date.now() - ts) < 7 * 24 * 60 * 60 * 1000;
 }

@@ -1,100 +1,89 @@
-import { acquireBrowser } from '@/lib/browser-manager';
 import { BaseScraper } from './scraper.interface';
+import { cleanHtmlSnippet, fetchWithTimeout, makeJobId } from '../scraper-utils.js';
 
-// Limit pagination on Netlify free tier to prevent 10s execution timeout
-const MAX_PAGES = process.env.NETLIFY ? 1 : 3;
+const RESULT_LIMIT = 20;
+const MAX_PAGES = 3;
+const BASE_QUERY =
+  'DevOps OR Cloud Engineer OR SRE OR Release Engineer OR Product Manager OR Product Owner OR Scrum Master';
 
 export class AmazonScraper extends BaseScraper {
   async scrape() {
-    // Targeting DevOps, Cloud, SRE, Release Engineering roles in India
-    const userSearchUrl = 'https://www.amazon.jobs/en/search?offset=0&result_limit=10&sort=relevant&category%5B%5D=systems-quality-security-engineering&category%5B%5D=project-program-product-management-technical&category%5B%5D=software-development&country%5B%5D=IND&distanceType=Mi&radius=24km&industry_experience=four_to_six_years&loc_query=India&base_query=DevOps+OR+Cloud+Engineer+OR+SRE+OR+Release+Engineer+OR+Product+Manager+OR+Product+Owner+OR+Scrum+Master&';
-    
-    const { page, release } = await acquireBrowser();
-    let allJobs = [];
+    const allJobs = [];
     const seen = new Set();
-    const resultLimit = 10; // As specified in the URL
 
     try {
       for (let pageNum = 0; pageNum < MAX_PAGES; pageNum++) {
-        const offset = pageNum * resultLimit;
-        const url = userSearchUrl.replace('offset=0', `offset=${offset}`);
-        
-        console.log(`[Amazon] Scraping Offset ${offset}: ${url}`);
-        
-        // Amazon is heavy; wait for network to be somewhat idle
-        await page.goto(url, { waitUntil: 'networkidle2', timeout: 20000 }).catch((err) => {
-          console.warn(`[Amazon] Navigation warning at offset ${offset}: ${err.message}`);
+        const offset = pageNum * RESULT_LIMIT;
+        const params = new URLSearchParams({
+          offset: String(offset),
+          result_limit: String(RESULT_LIMIT),
+          sort: 'recent',
+          'normalized_country_code[]': 'IND',
+          base_query: BASE_QUERY,
+        });
+        const url = `https://www.amazon.jobs/en/search.json?${params.toString()}`;
+        console.log(`[Amazon] Fetching JSON offset ${offset}`);
+
+        const res = await fetchWithTimeout(url, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            Accept: 'application/json',
+          },
         });
 
-        // Wait specifically for the job tiles to appear
-        await page.waitForSelector('.job-tile, .job', { timeout: 12000 }).catch(() => {
-          console.warn(`[Amazon] Timeout waiting for job tiles at offset ${offset}`);
-        });
+        if (!res.ok) {
+          throw new Error(`Amazon search.json returned status ${res.status}`);
+        }
 
-        const jobs = await page.evaluate(() => {
-          const results = [];
-          const jobTiles = document.querySelectorAll('.job-tile'); // Use .job-tile to avoid double matching with nested .job
-          
-          jobTiles.forEach(tile => {
-            // Updated selectors based on current Amazon structure
-            const titleEl = tile.querySelector('.job-link, h3.job-title, h2');
-            if (!titleEl) return;
-            
-            const title = titleEl.innerText.trim();
-            const linkEl = tile.querySelector('a.job-link') || tile.querySelector('a');
-            const href = linkEl ? linkEl.href : window.location.href;
-            
-            // Extract a better ID from the URL (look for numeric ID)
-            // Example: /en/jobs/3092179/software-engineer -> 3092179
-            const urlParts = href.split('/');
-            const idMatch = href.match(/\/jobs\/(\d+)\//) || [null, null];
-            const jobId = idMatch[1] || urlParts.pop() || Math.random().toString(36).substring(7);
-            
-            // Location extraction
-            const locEl = tile.querySelector('.location-and-id, .location');
-            let location = 'India';
-            if (locEl) {
-              const text = locEl.innerText.trim();
-              location = text.split('|')[0].trim();
-            }
-            
-            // Description snippet
-            const descEl = tile.querySelector('.qualifications-preview, .description, p');
-            const desc = descEl ? descEl.innerText.trim().substring(0, 200) + '...' : `Software Engineering opportunity at Amazon.`;
-
-            results.push({ 
-              id: 'amzn-' + jobId, 
-              title, 
-              company: 'Amazon', 
-              location, 
-              descriptionSnippet: desc, 
-              applyUrl: href 
-            });
-          });
-          return results;
-        });
-
-        console.log(`[Amazon] Found ${jobs.length} jobs at offset ${offset}`);
+        const data = await res.json();
+        const items = Array.isArray(data?.jobs) ? data.jobs : [];
+        if (items.length === 0) break;
 
         let newFound = 0;
-        for (const job of jobs) {
-          if (!seen.has(job.id)) { 
-            seen.add(job.id); 
-            allJobs.push(job); 
-            newFound++; 
-          }
+        for (const item of items) {
+          const title = item.title?.trim();
+          if (!title) continue;
+
+          const jobPath = item.job_path || '';
+          const applyUrl = jobPath
+            ? (jobPath.startsWith('http') ? jobPath : `https://www.amazon.jobs${jobPath}`)
+            : 'https://www.amazon.jobs/en/';
+
+          const rawId = item.id_icims || item.id || '';
+          const id = rawId ? `amzn-${rawId}` : makeJobId('amzn', `${applyUrl}|${title}`);
+          if (seen.has(id)) continue;
+          seen.add(id);
+
+          const location = item.normalized_location || item.location || 'India';
+          const rawDesc = item.description_short || item.description || item.basic_qualifications || '';
+          const descriptionSnippet = cleanHtmlSnippet(
+            rawDesc,
+            180,
+            `Explore ${title} opportunity at Amazon in ${location}.`
+          );
+
+          const parsedDate = item.posted_date ? Date.parse(item.posted_date) : NaN;
+          const postedDate = Number.isNaN(parsedDate) ? undefined : new Date(parsedDate).toISOString();
+
+          allJobs.push({
+            id,
+            title,
+            company: 'Amazon',
+            location,
+            descriptionSnippet,
+            applyUrl,
+            postedDate,
+          });
+          newFound++;
         }
-        
-        if (newFound === 0 && pageNum > 0) break;
-        // Small delay to avoid aggressive rate limiting during pagination
-        await new Promise(r => setTimeout(r, 1500));
+
+        if (newFound === 0 || items.length < RESULT_LIMIT) break;
       }
     } catch (err) {
       console.error('[Amazon] Scrape error:', err.message);
-    } finally {
-      await release();
     }
-    
+
     console.log(`[Amazon] Total unique jobs found: ${allJobs.length}`);
     return allJobs;
   }

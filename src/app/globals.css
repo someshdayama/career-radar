@@ -109,3 +109,13 @@ body {
   animation: fadeIn 0.18s ease-out forwards;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .starfield-sm,
+  .starfield-md,
+  .starfield-lg,
+  .badge-new,
+  .animate-fadeIn {
+    animation: none;
+  }
+}
+

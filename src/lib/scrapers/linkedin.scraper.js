@@ -1,19 +1,25 @@
 import { BaseScraper } from './scraper.interface';
+import { fetchWithTimeout, makeJobId, runWithConcurrency } from '../scraper-utils.js';
 import * as cheerio from 'cheerio';
-import https from 'https';
 
-/**
- * Fetches a URL and returns the HTML string using plain Node.js https.
- * Much faster and lighter than launching a full browser.
- */
-function fetchHtml(url) {
-  return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' } }, (res) => {
-      let data = '';
-      res.on('data', chunk => data += chunk);
-      res.on('end', () => resolve(data));
-    }).on('error', reject);
-  });
+const LINKEDIN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const LINKEDIN_CONCURRENCY = 2;
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+async function fetchHtml(url, attempt = 1) {
+  const res = await fetchWithTimeout(url, {
+    headers: { 'User-Agent': LINKEDIN_UA },
+    redirect: 'follow',
+  }, 10_000);
+  if (res.status === 429 && attempt < 2) {
+    await sleep(1500 + Math.floor(Math.random() * 500));
+    return fetchHtml(url, attempt + 1);
+  }
+  if (!res.ok) {
+    throw new Error(`LinkedIn returned status ${res.status}`);
+  }
+  return res.text();
 }
 
 export class LinkedinScraper extends BaseScraper {
@@ -39,6 +45,7 @@ export class LinkedinScraper extends BaseScraper {
 
     const scrapeRoleOffset = async (roleName, start) => {
       try {
+        await sleep(300 + Math.floor(Math.random() * 350));
         const url = `https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords=${encodeURIComponent(roleName)}&location=India&start=${start}`;
         const html = await fetchHtml(url);
         const $ = cheerio.load(html);
@@ -62,7 +69,7 @@ export class LinkedinScraper extends BaseScraper {
 
           const baseCard = $li.find('.base-card');
           const urn = baseCard.attr('data-entity-urn') || '';
-          const id = urn ? 'li-' + urn.split(':').pop() : 'li-' + Math.random().toString(36).substring(7);
+          const id = urn ? 'li-' + urn.split(':').pop() : makeJobId('li', applyUrl || `${company}|${title}`);
 
           const timeEl = $li.find('time');
           const postedDate = timeEl.attr('datetime') || null;
@@ -90,11 +97,11 @@ export class LinkedinScraper extends BaseScraper {
       const scrapeTasks = [];
       for (const role of roles) {
         for (const start of offsets) {
-          scrapeTasks.push(scrapeRoleOffset(role, start));
+          scrapeTasks.push(() => scrapeRoleOffset(role, start));
         }
       }
 
-      const results = await Promise.all(scrapeTasks);
+      const results = await runWithConcurrency(scrapeTasks, LINKEDIN_CONCURRENCY, (task) => task());
       const combinedJobs = results.flat();
 
       const seen = new Set();

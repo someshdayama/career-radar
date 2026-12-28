@@ -1,11 +1,12 @@
 import { BaseScraper } from './scraper.interface.js';
 import { isIndiaOrStrictlyRemote } from '../classification.js';
+import { cleanHtmlSnippet, fetchWithTimeout, makeJobId } from '../scraper-utils.js';
 
 export class JobicyScraper extends BaseScraper {
   async scrape() {
     try {
       console.log('[Jobicy] Fetching remote jobs via API...');
-      const res = await fetch('https://jobicy.com/api/v2/remote-jobs?count=50', {
+      const res = await fetchWithTimeout('https://jobicy.com/api/v2/remote-jobs?count=50', {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }
@@ -34,14 +35,16 @@ export class JobicyScraper extends BaseScraper {
 
         if (!isIndiaOrStrictlyRemote(location)) continue;
 
-        const rawDesc = item.jobDescription || item.description || '';
-        const plainDesc = rawDesc
-          ? rawDesc.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().substring(0, 180) + '...'
-          : `Explore ${title} role at ${company}.`;
+        const plainDesc = cleanHtmlSnippet(
+          item.jobDescription || item.description,
+          180,
+          `Explore ${title} role at ${company}.`
+        );
 
         const applyUrl = item.url || item.jobUrl || 'https://jobicy.com/';
-        const postedDate = item.pubDate ? new Date(item.pubDate).toISOString() : undefined;
-        const id = 'jby-' + (item.id || Math.random().toString(36).substring(7));
+        const parsedDate = item.pubDate ? Date.parse(item.pubDate) : NaN;
+        const postedDate = Number.isNaN(parsedDate) ? undefined : new Date(parsedDate).toISOString();
+        const id = item.id ? `jby-${item.id}` : makeJobId('jby', `${applyUrl}|${title}`);
 
         jobs.push({
           id,

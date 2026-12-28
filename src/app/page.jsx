@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import JobCard from '@/components/JobCard';
 import JobDetailModal from '@/components/JobDetailModal';
-import { IT_ROLES, classifyJobRole, isIndiaOrStrictlyRemote } from '@/lib/classification';
+import { IT_ROLES, classifyJobRole, isIndiaOrStrictlyRemote, parsePostedTimestamp } from '@/lib/classification';
 import {
   loadSavedJobs,
   persistSavedJobs,
@@ -82,9 +82,10 @@ function getJobStatuses() {
 }
 
 function isWithinDateRange(postedDate, range) {
-  if (range === 'any' || !postedDate) return true;
-  const ts = Date.parse(postedDate);
-  if (isNaN(ts)) return true;
+  if (range === 'any') return true;
+  if (!postedDate) return false;
+  const ts = parsePostedTimestamp(postedDate);
+  if (isNaN(ts)) return false;
   const ms = { '24h': 86400000, '7d': 604800000, '30d': 2592000000 }[range];
   return (Date.now() - ts) <= ms;
 }
@@ -93,25 +94,56 @@ function matchesLocationFilter(location = '', filter = 'all') {
   if (filter === 'all') return true;
   const loc = (location || '').toLowerCase();
   if (filter === 'remote') {
-    return loc.includes('remote') || loc.includes('worldwide') || loc.includes('global') || loc.includes('anywhere');
+    return (
+      loc.includes('remote') ||
+      loc.includes('worldwide') ||
+      loc.includes('global') ||
+      loc.includes('anywhere') ||
+      loc.includes('wfh')
+    );
   }
   if (filter === 'india') {
-    return loc.includes('india') || loc.includes('bengaluru') || loc.includes('hyderabad') || loc.includes('pune') || loc.includes('mumbai') || loc.includes('chennai') || loc.includes('delhi') || loc.includes('gurugram');
+    return (
+      loc.includes('india') ||
+      loc.includes('bengaluru') ||
+      loc.includes('bangalore') ||
+      loc.includes('hyderabad') ||
+      loc.includes('pune') ||
+      loc.includes('mumbai') ||
+      loc.includes('chennai') ||
+      loc.includes('delhi') ||
+      loc.includes('gurugram') ||
+      loc.includes('gurgaon') ||
+      loc.includes('noida') ||
+      loc.includes('kolkata') ||
+      loc.includes('ahmedabad') ||
+      loc.includes('kochi') ||
+      loc.includes('trivandrum') ||
+      loc.includes('indore')
+    );
   }
   return true;
+}
+
+function csvCell(value) {
+  let str = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
 }
 
 function exportToCSV(jobs, filterLabel) {
   const header = ['Title', 'Company', 'Location', 'Posted', 'Apply URL'];
   const rows = jobs.map(j => [
-    `"${(j.title || '').replace(/"/g, '""')}"`,
-    `"${(j.company || '').replace(/"/g, '""')}"`,
-    `"${(j.location || '').replace(/"/g, '""')}"`,
-    `"${j.postedDate || ''}"`,
-    `"${j.applyUrl || ''}"`,
+    csvCell(j.title),
+    csvCell(j.company),
+    csvCell(j.location),
+    csvCell(j.postedDate),
+    csvCell(j.rawApplyUrl || j.applyUrl),
   ]);
   const csv = [header, ...rows].map(r => r.join(',')).join('\n');
-  const blob = new Blob([csv], { type: 'text/csv' });
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -120,19 +152,34 @@ function exportToCSV(jobs, filterLabel) {
   URL.revokeObjectURL(url);
 }
 
+function isLinkedInHost(rawUrl = '') {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'linkedin.com' || host.endsWith('.linkedin.com');
+  } catch {
+    return false;
+  }
+}
+
 function enrichJob(job, companyKey) {
   let displayCompany = job.company;
   if (!displayCompany || displayCompany.toLowerCase() === 'linkedin') {
     displayCompany = COMPANY_META[companyKey]?.label || job.company || 'Tech Company';
   }
 
-  const applyUrl = job.applyUrl?.startsWith('/api/jobs/resolve-apply')
-    ? job.applyUrl
-    : `/api/jobs/resolve-apply?url=${encodeURIComponent(job.applyUrl || '')}`;
+  const rawApplyUrl = job.applyUrl || '';
+  const applyUrl = rawApplyUrl.startsWith('/api/jobs/resolve-apply')
+    ? rawApplyUrl
+    : isLinkedInHost(rawApplyUrl)
+      ? `/api/jobs/resolve-apply?url=${encodeURIComponent(rawApplyUrl)}`
+      : rawApplyUrl;
 
   return {
     ...job,
     company: displayCompany,
+    rawApplyUrl,
     applyUrl,
     classifiedRole: job.classifiedRole || classifyJobRole(job.title),
     sourceCompany: job.sourceCompany || companyKey,
@@ -141,6 +188,7 @@ function enrichJob(job, companyKey) {
 
 export default function Home() {
   const [allJobs,          setAllJobs]          = useState({});
+  const [failedSources,    setFailedSources]    = useState([]);
   const [loadingCompanies, setLoadingCompanies]  = useState(new Set(COMPANIES));
   const [activeRole,       setActiveRole]        = useState('all');
   const [sourceFilter,     setSourceFilter]      = useState('all');
@@ -158,39 +206,53 @@ export default function Home() {
   const [showSaved,        setShowSaved]         = useState(false);
 
   const searchInputRef = useRef(null);
+  const streamAbortRef = useRef(null);
 
-  // Hydrate saved snapshots on client mount (before any persist)
+  // Hydrate saved snapshots on client mount (scheduled asynchronously to satisfy react-hooks/set-state-in-effect)
   useEffect(() => {
-    setSavedJobsMap(loadSavedJobs());
-    setSavedReady(true);
+    const id = setTimeout(() => {
+      setSavedJobsMap(loadSavedJobs());
+      setSavedReady(true);
+    }, 0);
+    return () => clearTimeout(id);
   }, []);
 
-  const streamAbort = useRef(null);
-
-  const startStreaming = useCallback(async (force = false) => {
-    // A refresh must not be overwritten by the previous stream still arriving.
-    streamAbort.current?.abort();
-    const controller = new AbortController();
-    streamAbort.current = controller;
-
-    setAllJobs({});
-    setLoadingCompanies(new Set(COMPANIES));
-    setFromCache(false);
-    setCacheAge(null);
-    setVisibleCount(PAGE_SIZE);
-
+  const beginStreamFetch = useCallback(async (url, controller) => {
     // Sources finish one by one; coalesce their updates so each burst re-renders the list once.
     let pendingJobs = {};
     let pendingDone = [];
+    let pendingErrors = [];
+    let pendingEnriched = [];
     let flushTimer = null;
     const flush = () => {
       flushTimer = null;
-      if (streamAbort.current !== controller || pendingDone.length === 0) return;
+      if (streamAbortRef.current !== controller || pendingDone.length === 0) return;
       const jobs = pendingJobs;
       const done = pendingDone;
+      const errs = pendingErrors;
+      const enriched = pendingEnriched;
       pendingJobs = {};
       pendingDone = [];
-      setAllJobs(prev => ({ ...prev, ...jobs }));
+      pendingErrors = [];
+      pendingEnriched = [];
+
+      setAllJobs(prev => {
+        const next = { ...prev };
+        for (const [companyKey, incoming] of Object.entries(jobs)) {
+          // Keep previous data on refresh if the new scrape returned empty due to error
+          if (errs.includes(companyKey) && Array.isArray(prev[companyKey]) && prev[companyKey].length > 0) {
+            continue;
+          }
+          next[companyKey] = incoming;
+        }
+        return next;
+      });
+      if (errs.length > 0) {
+        setFailedSources(prev => Array.from(new Set([...prev, ...errs])));
+      }
+      if (enriched.length > 0) {
+        setSavedJobsMap(prev => refreshSavedSnapshots(prev, enriched));
+      }
       setLoadingCompanies(prev => {
         const next = new Set(prev);
         done.forEach(c => next.delete(c));
@@ -202,9 +264,17 @@ export default function Home() {
       const line = part.trim();
       if (!line.startsWith('data:')) return;
       try {
-        const { company: c, data, cached, cacheAge: age } = JSON.parse(line.slice(5).trim());
-        pendingJobs[c] = data || [];
+        const { company: c, data, cached, cacheAge: age, status } = JSON.parse(line.slice(5).trim());
+        if (!c) return;
+        const incoming = Array.isArray(data) ? data : [];
+        pendingJobs[c] = incoming;
         pendingDone.push(c);
+        if (status === 'error') pendingErrors.push(c);
+        if (incoming.length > 0) {
+          pendingEnriched.push(
+            ...incoming.filter(j => isIndiaOrStrictlyRemote(j.location)).map(j => enrichJob(j, c))
+          );
+        }
         if (cached) { setFromCache(true); setCacheAge(age); }
         if (flushTimer === null) flushTimer = setTimeout(flush, 150);
       } catch (e) {
@@ -213,7 +283,7 @@ export default function Home() {
     };
 
     try {
-      const res = await fetch(force ? '/api/jobs/stream?refresh=true' : '/api/jobs/stream', { signal: controller.signal });
+      const res = await fetch(url, { signal: controller.signal });
       if (!res.ok || !res.body) throw new Error('Stream unavailable');
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
@@ -233,26 +303,54 @@ export default function Home() {
       if (err?.name === 'AbortError') return; // superseded or unmounted
       flush();
     }
-    if (streamAbort.current === controller) setLoadingCompanies(new Set());
+    if (streamAbortRef.current === controller) setLoadingCompanies(new Set());
   }, []);
 
-  // Bootstrap: start the stream, and cancel it when the page unmounts
+  const startStreaming = useCallback((force = false) => {
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
+    if (!force) {
+      setAllJobs({});
+    }
+    setFailedSources([]);
+    setLoadingCompanies(new Set(COMPANIES));
+    setFromCache(false);
+    setCacheAge(null);
+    setVisibleCount(PAGE_SIZE);
+
+    beginStreamFetch(force ? '/api/jobs/stream?refresh=true' : '/api/jobs/stream', controller);
+  }, [beginStreamFetch]);
+
+  // Bootstrap: kick off initial stream (state already starts in loading state) and abort on unmount
   useEffect(() => {
-    startStreaming();
-    return () => streamAbort.current?.abort();
-  }, [startStreaming]);
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+    beginStreamFetch('/api/jobs/stream', controller);
+    return () => {
+      controller.abort();
+    };
+  }, [beginStreamFetch]);
 
   // Keyboard: ← switch roles, / focus search, Escape clear search
   useEffect(() => {
     const handleKey = e => {
+      if (e.key === 'Escape' && !selectedJob && search) {
+        setSearch('');
+        setVisibleCount(PAGE_SIZE);
+        return;
+      }
+      if (selectedJob) return;
+      const tag = document.activeElement?.tagName;
       if (e.key === '/') {
-        if (document.activeElement?.tagName !== 'INPUT') {
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
           e.preventDefault();
           searchInputRef.current?.focus();
         }
         return;
       }
-      if (e.target.tagName === 'INPUT') return;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowRight') {
         setShowSaved(false);
         setActiveRole(prev => {
@@ -271,15 +369,7 @@ export default function Home() {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, []);
-
-  // Reset pagination when the role or any filter changes (adjusted during render, not in an effect)
-  const filterKey = [activeRole, showSaved, dateFilter, sourceFilter, locationFilter, search].join('|');
-  const [appliedFilterKey, setAppliedFilterKey] = useState(filterKey);
-  if (appliedFilterKey !== filterKey) {
-    setAppliedFilterKey(filterKey);
-    setVisibleCount(PAGE_SIZE);
-  }
+  }, [selectedJob, search]);
 
   // Persist saved snapshots only after hydration (avoids wiping storage with {})
   useEffect(() => {
@@ -351,21 +441,23 @@ export default function Home() {
     return Array.from(dedupMap.values());
   }, [allJobs]);
 
-  // Refresh saved snapshots when live jobs update (fill migrated shells + fresher fields)
-  useEffect(() => {
-    if (!allJobsFlat.length || !Object.keys(savedJobsMap).length) return;
-    const refreshed = refreshSavedSnapshots(savedJobsMap, allJobsFlat);
-    if (refreshed !== savedJobsMap) {
-      setSavedJobsMap(refreshed);
-    }
-  }, [allJobsFlat]); // eslint-disable-line react-hooks/exhaustive-deps
-
   const totalJobs = allJobsFlat.length;
 
   const savedJobs = useMemo(
     () => resolveSavedJobsList(savedJobsMap, allJobsFlat),
     [savedJobsMap, allJobsFlat]
   );
+
+  // Precompute tab and source counts once instead of filtering on every render
+  const { roleCounts, sourceCounts } = useMemo(() => {
+    const rCounts = { all: allJobsFlat.length };
+    const sCounts = {};
+    for (const j of allJobsFlat) {
+      if (j.classifiedRole) rCounts[j.classifiedRole] = (rCounts[j.classifiedRole] || 0) + 1;
+      if (j.sourceCompany) sCounts[j.sourceCompany] = (sCounts[j.sourceCompany] || 0) + 1;
+    }
+    return { roleCounts: rCounts, sourceCounts: sCounts };
+  }, [allJobsFlat]);
 
   const baseJobs = showSaved ? savedJobs : allJobsFlat;
 
@@ -440,6 +532,11 @@ export default function Home() {
                     {' '}across <strong className="text-white font-semibold">{completedCount}</strong> sources
                   </span>
                   {!isAllDone && <span className="text-amber-400 font-medium animate-pulse"> · scanning...</span>}
+                  {failedSources.length > 0 && (
+                    <span className="text-rose-400 font-medium" title={`Failed sources: ${failedSources.join(', ')}`}>
+                      {' '}· {failedSources.length} source{failedSources.length > 1 ? 's' : ''} unavailable
+                    </span>
+                  )}
                   {fromCache && cacheAge !== null && (
                     <span className="text-zinc-500 hidden md:inline"> · Served from cache ({Math.round(cacheAge / 60)}m ago)</span>
                   )}
@@ -488,7 +585,7 @@ export default function Home() {
           {/* IT Role Tabs System */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-hide flex-nowrap text-xs">
             <button
-              onClick={() => setShowSaved(true)}
+              onClick={() => { setShowSaved(true); setVisibleCount(PAGE_SIZE); }}
               className={`flex items-center gap-1 px-3 py-1.5 rounded-xl font-semibold transition-all duration-200 shrink-0 ${
                 showSaved
                   ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
@@ -496,9 +593,9 @@ export default function Home() {
               }`}
             >
               🔖 Saved
-              {savedJobIds.size > 0 && (
+              {savedJobs.length > 0 && (
                 <span className={`text-[11px] px-1.5 py-0.2 rounded-full font-bold ${showSaved ? 'bg-amber-500/30 text-amber-300' : 'bg-white/10 text-zinc-300'}`}>
-                  {savedJobIds.size}
+                  {savedJobs.length}
                 </span>
               )}
             </button>
@@ -507,12 +604,12 @@ export default function Home() {
 
             {IT_ROLES.map(role => {
               const isActive = !showSaved && activeRole === role.id;
-              const count = allJobsFlat.filter(j => role.id === 'all' || j.classifiedRole === role.id).length;
+              const count = roleCounts[role.id] || 0;
 
               return (
                 <button
                   key={role.id}
-                  onClick={() => { setActiveRole(role.id); setShowSaved(false); }}
+                  onClick={() => { setActiveRole(role.id); setShowSaved(false); setVisibleCount(PAGE_SIZE); }}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-medium transition-all duration-200 shrink-0 ${
                     isActive
                       ? 'bg-white text-black shadow-md font-bold'
@@ -538,12 +635,12 @@ export default function Home() {
                 ref={searchInputRef}
                 type="text"
                 value={search}
-                onChange={e => setSearch(e.target.value)}
+                onChange={e => { setSearch(e.target.value); setVisibleCount(PAGE_SIZE); }}
                 placeholder="Search by title, company, skills… (press / to focus)"
                 className="w-full h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl pl-8 pr-7 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition-all"
               />
               {search && (
-                <button onClick={() => setSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-white text-xs">✕</button>
+                <button onClick={() => { setSearch(''); setVisibleCount(PAGE_SIZE); }} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-white text-xs">✕</button>
               )}
             </div>
 
@@ -551,14 +648,14 @@ export default function Home() {
             <select
               aria-label="Filter by source"
               value={sourceFilter}
-              onChange={e => setSourceFilter(e.target.value)}
+              onChange={e => { setSourceFilter(e.target.value); setVisibleCount(PAGE_SIZE); }}
               className="h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 text-xs text-zinc-300 focus:outline-none focus:border-zinc-500 transition-all cursor-pointer appearance-none pr-7 truncate"
               style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'10\' height=\'10\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%236b7280\' stroke-width=\'2\'%3E%3Cpath d=\'M6 9l6 6 6-6\'/%3E%3C/svg%3E")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right 10px center' }}
             >
-              <option value="all" className="bg-zinc-950">All Sources (12)</option>
+              <option value="all" className="bg-zinc-950">All Sources ({COMPANIES.length})</option>
               {COMPANIES.map(c => (
                 <option key={c} value={c} className="bg-zinc-950">
-                  {COMPANY_META[c]?.label || c} ({allJobsFlat.filter(j => j.sourceCompany === c).length})
+                  {COMPANY_META[c]?.label || c} ({sourceCounts[c] || 0})
                 </option>
               ))}
             </select>
@@ -567,7 +664,7 @@ export default function Home() {
             <select
               aria-label="Filter by location"
               value={locationFilter}
-              onChange={e => setLocationFilter(e.target.value)}
+              onChange={e => { setLocationFilter(e.target.value); setVisibleCount(PAGE_SIZE); }}
               className="h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 text-xs text-zinc-300 focus:outline-none focus:border-zinc-500 transition-all cursor-pointer appearance-none pr-7 truncate"
               style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'10\' height=\'10\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%236b7280\' stroke-width=\'2\'%3E%3Cpath d=\'M6 9l6 6 6-6\'/%3E%3C/svg%3E")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right 10px center' }}
             >
@@ -578,7 +675,7 @@ export default function Home() {
             <select
               aria-label="Filter by date posted"
               value={dateFilter}
-              onChange={e => setDateFilter(e.target.value)}
+              onChange={e => { setDateFilter(e.target.value); setVisibleCount(PAGE_SIZE); }}
               className="h-9 bg-zinc-950/80 border border-zinc-800 rounded-xl px-3 text-xs text-zinc-300 focus:outline-none focus:border-zinc-500 transition-all cursor-pointer appearance-none pr-7 truncate"
               style={{ backgroundImage: 'url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'10\' height=\'10\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'%236b7280\' stroke-width=\'2\'%3E%3Cpath d=\'M6 9l6 6 6-6\'/%3E%3C/svg%3E")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right 10px center' }}
             >

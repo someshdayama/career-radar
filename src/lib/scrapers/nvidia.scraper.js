@@ -1,4 +1,5 @@
 import { acquireBrowser } from '@/lib/browser-manager';
+import { makeJobId } from '../scraper-utils.js';
 import { BaseScraper } from './scraper.interface';
 
 const PAGE_SIZE = 10;
@@ -39,9 +40,9 @@ export class NvidiaScraper extends BaseScraper {
             const href = card.href || card.getAttribute('href') || '';
             const fullUrl = href.startsWith('http') ? href : 'https://jobs.nvidia.com' + href;
             const hrefParts = href.split('/');
-            const jobId = hrefParts[hrefParts.length - 1] || Math.random().toString(36).substring(7);
+            const jobId = hrefParts[hrefParts.length - 1] || '';
             results.push({
-              id: 'nvda-' + jobId,
+              rawId: jobId,
               title,
               company: 'Nvidia',
               location,
@@ -54,8 +55,9 @@ export class NvidiaScraper extends BaseScraper {
         });
 
         let newFound = 0;
-        for (const job of jobs) {
-          if (!seen.has(job.id)) { seen.add(job.id); allJobs.push(job); newFound++; }
+        for (const { rawId, ...job } of jobs) {
+          const id = rawId ? `nvda-${rawId}` : makeJobId('nvda', job.applyUrl || `${job.company}|${job.title}`);
+          if (!seen.has(id)) { seen.add(id); allJobs.push({ id, ...job }); newFound++; }
         }
         if (newFound === 0) break;
       }

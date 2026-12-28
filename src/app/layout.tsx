@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Career Radar — Job Scraper",
-  description: "Discover top software engineering opportunities across Microsoft, Google, Amazon, Apple, and Netflix. Real-time scraping from company career pages.",
+  description: "Discover software engineering, DevOps, AI/ML, QA, and product roles across LinkedIn, Microsoft, Google, Amazon, Apple, NVIDIA, and top remote boards.",
 };
 
 export default function RootLayout({

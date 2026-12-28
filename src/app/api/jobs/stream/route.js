@@ -1,15 +1,28 @@
 import { getScraper, getSupportedCompanies } from '@/lib/scrapers/registry';
-import { getCachedJobs, setCachedJobs, getCacheAge, isCacheInFlight, markCacheInFlight, clearCacheInFlight } from '@/lib/cache';
+import {
+  getCachedJobs,
+  setCachedJobs,
+  getCacheAge,
+  isCacheInFlight,
+  markCacheInFlight,
+  clearCacheInFlight,
+} from '@/lib/cache';
+import { runWithConcurrency } from '@/lib/scraper-utils';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+
+const BROWSER_SCRAPERS = new Set(['microsoft', 'google', 'apple', 'nvidia']);
+const REFRESH_COOLDOWN_S = 30;
+const IN_FLIGHT_WAIT_MS = 15_000;
 
 const encoder = new TextEncoder();
 
 const sse = (payload) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
 
-const sseResponse = (stream) =>
+const sseResponse = (stream, status = 200) =>
   new Response(stream, {
+    status,
     headers: {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',
@@ -67,25 +80,37 @@ export async function GET(request) {
   const forceRefresh = searchParams.get('refresh') === 'true';
   const companies = getSupportedCompanies();
 
-  // --- Cache hit: stream all data instantly ---
+  // --- Cache hit (or refresh cooldown): stream all data instantly ---
   const cached = getCachedJobs();
-  if (cached && !forceRefresh) {
-    console.log(`[Stream] Cache hit (${getCacheAge()}s old) — streaming instantly`);
+  const age = getCacheAge();
+  const withinCooldown = forceRefresh && cached && age !== null && age < REFRESH_COOLDOWN_S;
+  if (cached && (!forceRefresh || withinCooldown)) {
+    console.log(`[Stream] Cache hit (${age}s old${withinCooldown ? ', cooldown' : ''}) — streaming instantly`);
     return cachedResponse(companies, cached);
   }
 
-  // --- Another request is already scraping: wait briefly, then reuse its result ---
+  // --- Stampede guard: wait for active scrape rather than launching a duplicate ---
   if (isCacheInFlight()) {
-    console.log('[Stream] Scrape already in flight — waiting 3s then re-checking cache');
-    await new Promise((r) => setTimeout(r, 3000));
+    console.log('[Stream] Scrape already in flight — waiting for completion');
+    const deadline = Date.now() + IN_FLIGHT_WAIT_MS;
+    while (isCacheInFlight() && Date.now() < deadline && !request.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
     const laterCache = getCachedJobs();
     if (laterCache) return cachedResponse(companies, laterCache);
+    if (isCacheInFlight()) {
+      return sseResponse(
+        sse({ company: null, data: [], status: 'error', error: 'Scrape already in progress, please retry shortly.' }),
+        429
+      );
+    }
   }
 
-  // --- Cache miss: scrape in parallel, stream as each finishes ---
   markCacheInFlight();
-  console.log('[Stream] Cache miss — starting parallel scrape');
+  console.log('[Stream] Cache miss — starting scrape (API parallel, browser concurrency=2)');
   const freshData = {};
+  const apiCompanies = companies.filter((c) => !BROWSER_SCRAPERS.has(c));
+  const browserCompanies = companies.filter((c) => BROWSER_SCRAPERS.has(c));
 
   return sseResponse(
     new ReadableStream({
@@ -93,7 +118,7 @@ export async function GET(request) {
         // The client may disconnect mid-scrape; keep scraping so the cache still fills.
         let open = true;
         const send = (payload) => {
-          if (!open) return;
+          if (!open || request.signal?.aborted) return;
           try {
             controller.enqueue(sse(payload));
           } catch {
@@ -101,26 +126,31 @@ export async function GET(request) {
           }
         };
 
+        const runOne = async (c) => {
+          console.log(`[Stream] Scraping ${c}...`);
+          const { data, error, status, count } = await scrapeWithRetry(c);
+          if (error) {
+            console.error(`[Stream] Failed ${c}: ${error}`);
+          } else {
+            console.log(`[Stream] Done: ${c} — ${data.length} jobs (${status})`);
+          }
+          freshData[c] = data;
+          send({ company: c, data, status, count, ...(error ? { error } : {}) });
+        };
+
         try {
-          await Promise.allSettled(
-            companies.map(async (c) => {
-              console.log(`[Stream] Scraping ${c}...`);
-              const { data, error, status, count } = await scrapeWithRetry(c);
-              if (error) {
-                console.error(`[Stream] Failed ${c}: ${error}`);
-              } else {
-                console.log(`[Stream] Done: ${c} — ${data.length} jobs (${status})`);
-              }
-              freshData[c] = data;
-              send({ company: c, data, status, count, ...(error ? { error } : {}) });
-            })
-          );
+          await Promise.allSettled([
+            Promise.allSettled(apiCompanies.map(runOne)),
+            runWithConcurrency(browserCompanies, 2, runOne),
+          ]);
           setCachedJobs(freshData);
-          console.log('[Stream] Results cached for 15 minutes');
+          console.log('[Stream] Results cached (where non-empty)');
         } finally {
-          // Never leave the in-flight flag set, or later requests stall for 3s each.
           clearCacheInFlight();
-          if (open) controller.close();
+          if (open) {
+            open = false;
+            try { controller.close(); } catch {}
+          }
         }
       },
     })

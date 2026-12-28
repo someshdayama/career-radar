@@ -1,11 +1,12 @@
 import { BaseScraper } from './scraper.interface.js';
 import { isIndiaOrStrictlyRemote } from '../classification.js';
+import { cleanHtmlSnippet, fetchWithTimeout, makeJobId } from '../scraper-utils.js';
 
 export class RemoteOKScraper extends BaseScraper {
   async scrape() {
     try {
       console.log('[RemoteOK] Fetching remote tech jobs via API...');
-      const res = await fetch('https://remoteok.com/api', {
+      const res = await fetchWithTimeout('https://remoteok.com/api', {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
         }
@@ -38,13 +39,15 @@ export class RemoteOKScraper extends BaseScraper {
           applyUrl = 'https://remoteok.com' + applyUrl;
         }
 
-        const rawDesc = item.description || '';
-        const plainDesc = rawDesc
-          ? rawDesc.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().substring(0, 180) + '...'
-          : `Explore ${title} position at ${company}.`;
+        const plainDesc = cleanHtmlSnippet(
+          item.description,
+          180,
+          `Explore ${title} position at ${company}.`
+        );
 
-        const postedDate = item.date ? new Date(item.date).toISOString() : undefined;
-        const id = 'rok-' + (item.id || Math.random().toString(36).substring(7));
+        const parsedDate = item.date ? Date.parse(item.date) : NaN;
+        const postedDate = Number.isNaN(parsedDate) ? undefined : new Date(parsedDate).toISOString();
+        const id = item.id ? `rok-${item.id}` : makeJobId('rok', `${applyUrl}|${title}`);
 
         jobs.push({
           id,

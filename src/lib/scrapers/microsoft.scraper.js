@@ -1,4 +1,5 @@
 import { acquireBrowser } from '@/lib/browser-manager';
+import { makeJobId } from '../scraper-utils.js';
 import { BaseScraper } from './scraper.interface';
 
 // Limit pagination on Netlify free tier to prevent 10s execution timeout
@@ -13,7 +14,7 @@ export class MicrosoftScraper extends BaseScraper {
 
     try {
       for (let pageNum = 1; pageNum <= MAX_PAGES; pageNum++) {
-        const url = pageNum === 1 ? baseUrl : `${baseUrl}&page=${pageNum}`;
+        const url = baseUrl.replace(/([?&])pg=1(&|$)/, `$1pg=${pageNum}$2`);
         console.log(`[Microsoft] Page ${pageNum}`);
         await page.goto(url, { waitUntil: 'networkidle2', timeout: 15000 }).catch(() => {});
         await page.waitForSelector('a[href*="/job"]', { timeout: 8000 }).catch(() => {});
@@ -29,13 +30,13 @@ export class MicrosoftScraper extends BaseScraper {
             const location = parts[1]?.trim() || 'India';
             const posted = parts[2]?.trim() || '';
             const urlParts = link.href.split('/job/');
-            const id = urlParts.length > 1 ? urlParts[1].split('?')[0] : Math.random().toString(36).substring(7);
+            const rawId = urlParts.length > 1 ? urlParts[1].split('?')[0] : '';
             let postedDate = null;
             if (posted && posted.match(/\d+/)) {
               postedDate = posted;
             }
             results.push({
-              id: 'msft-' + id,
+              rawId,
               title,
               company: 'Microsoft',
               location,
@@ -48,8 +49,13 @@ export class MicrosoftScraper extends BaseScraper {
         });
 
         let newFound = 0;
-        for (const job of jobs) {
-          if (!seen.has(job.id)) { seen.add(job.id); allJobs.push(job); newFound++; }
+        for (const { rawId, ...job } of jobs) {
+          const id = rawId ? `msft-${rawId}` : makeJobId('msft', job.applyUrl || `${job.company}|${job.title}`);
+          if (!seen.has(id)) {
+            seen.add(id);
+            allJobs.push({ id, ...job });
+            newFound++;
+          }
         }
         if (newFound === 0) break;
       }

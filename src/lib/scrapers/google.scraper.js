@@ -1,4 +1,5 @@
 import { acquireBrowser } from '@/lib/browser-manager';
+import { makeJobId } from '../scraper-utils.js';
 import { BaseScraper } from './scraper.interface';
 
 // Limit pagination on Netlify free tier to prevent 10s execution timeout
@@ -29,9 +30,9 @@ export class GoogleScraper extends BaseScraper {
             if (!titleEl || !linkEl) return;
             let href = linkEl.getAttribute('href') || '';
             if (href && !href.startsWith('http')) href = 'https://www.google.com/about/careers/applications/' + href;
-            const id = href.split('/').pop() || Math.random().toString(36).substring(7);
+            const rawId = href.split('/').pop() || '';
             results.push({
-              id: 'goog-' + id,
+              rawId,
               title: titleEl.innerText.trim(),
               company: 'Google',
               location: locEl ? locEl.innerText.trim() : 'India',
@@ -43,8 +44,9 @@ export class GoogleScraper extends BaseScraper {
         });
 
         let newFound = 0;
-        for (const job of jobs) {
-          if (!seen.has(job.id)) { seen.add(job.id); allJobs.push(job); newFound++; }
+        for (const { rawId, ...job } of jobs) {
+          const id = rawId ? `goog-${rawId}` : makeJobId('goog', job.applyUrl || `${job.company}|${job.title}`);
+          if (!seen.has(id)) { seen.add(id); allJobs.push({ id, ...job }); newFound++; }
         }
         if (newFound === 0) break;
       }
